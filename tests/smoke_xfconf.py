@@ -19,6 +19,8 @@ def child():
     assert not skipped, skipped
     assert len(changes) == len(kit.read_bundle(bundle)['shortcuts'])
     assert kit.query('/commands/custom/<Primary><Alt>t') == 'exo-open --launch TerminalEmulator'
+    assert kit.query('/commands/custom/<Primary><Alt>q') == str(Path.home() / '.local/bin/qq-show')
+    assert kit.query('/commands/custom/<Primary><Alt>w') == str(Path.home() / '.local/bin/wechat-show')
     assert kit.query('/commands/custom/<Super>e') == 'thunar'
     assert kit.query('/commands/custom/override') == 'true'
     assert (config/'autostart/xcape.desktop').is_file()
