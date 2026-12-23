@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export active Xfce global shortcuts, including desktop defaults and Super tap."""
+"""Migrate active Xfce shortcuts, Super tap and supported desktop preferences."""
 import argparse
 import datetime as dt
 import ast
@@ -14,6 +14,8 @@ import xml.etree.ElementTree as ET
 
 FORMAT_VERSION = 1
 CHANNEL = 'xfce4-keyboard-shortcuts'
+WM_CHANNEL = 'xfwm4'
+WM_BOOL_SETTINGS = ('zoom_desktop',)
 GROUPS = ('commands', 'xfwm4')
 DEFAULT_XML = Path('/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml')
 
@@ -106,8 +108,32 @@ def super_autostart(home):
     return None
 
 
+def xfwm4_settings(current, live=False):
+    """Export supported preferences; live xfconf avoids stale, unflushed XML."""
+    settings = {}
+    if live and shutil.which('xfconf-query'):
+        for name in WM_BOOL_SETTINGS:
+            value = query('/general/' + name, channel=WM_CHANNEL)
+            if value is not None:
+                if value not in ('true', 'false'):
+                    raise RuntimeError('Xfwm 布尔设置值无效：' + name)
+                settings[name] = value == 'true'
+    else:
+        path = Path(current).with_name('xfwm4.xml')
+        if path.is_file():
+            root = ET.parse(path).getroot()
+            for name in WM_BOOL_SETTINGS:
+                node = root.find("./property[@name='general']/property[@name='%s']" % name)
+                if node is not None:
+                    if node.get('type') != 'bool' or node.get('value') not in ('true', 'false'):
+                        raise RuntimeError('Xfwm 布尔设置值无效：' + name)
+                    settings[name] = node.get('value') == 'true'
+    return settings
+
+
 def export_bundle(output, current=None, system=DEFAULT_XML, home=None, scope='all'):
     home = Path(home or Path.home())
+    live = current is None
     current = Path(current or config_xml(home))
     system = Path(system)
     if not current.is_file():
@@ -120,6 +146,7 @@ def export_bundle(output, current=None, system=DEFAULT_XML, home=None, scope='al
         'desktop': 'xfce',
         'scope': scope,
         'super_tap': super_autostart(home),
+        'xfwm4_settings': xfwm4_settings(current, live=live),
         'created_at': dt.datetime.now(dt.timezone.utc).isoformat(),
         'shortcuts': [{**entry, 'command': portable(entry['command'], home)} for entry in bindings],
     }
@@ -136,20 +163,23 @@ def read_bundle(path):
     items = data.get('shortcuts')
     if not isinstance(items, list) or any(not isinstance(x, dict) or x.get('group') not in GROUPS or not isinstance(x.get('key'), str) or not isinstance(x.get('command'), str) for x in items):
         raise RuntimeError('快捷键迁移文件格式无效。')
+    settings = data.get('xfwm4_settings', {})
+    if not isinstance(settings, dict) or any(name not in WM_BOOL_SETTINGS or not isinstance(value, bool) for name, value in settings.items()):
+        raise RuntimeError('Xfwm 桌面设置格式无效，仅支持布尔型 zoom_desktop。')
     return data
 
 
-def query(path):
-    result = subprocess.run(['xfconf-query', '-c', CHANNEL, '-p', path], capture_output=True, text=True)
+def query(path, channel=CHANNEL):
+    result = subprocess.run(['xfconf-query', '-c', channel, '-p', path], capture_output=True, text=True)
     return result.stdout.rstrip('\n') if result.returncode == 0 else None
 
 
-def set_value(path, value, value_type='string'):
-    subprocess.run(['xfconf-query', '-c', CHANNEL, '-p', path, '--create', '-t', value_type, '-s', value], check=True)
+def set_value(path, value, value_type='string', channel=CHANNEL):
+    subprocess.run(['xfconf-query', '-c', channel, '-p', path, '--create', '-t', value_type, '-s', value], check=True)
 
 
-def reset(path):
-    subprocess.run(['xfconf-query', '-c', CHANNEL, '-p', path, '--reset'], check=True)
+def reset(path, channel=CHANNEL):
+    subprocess.run(['xfconf-query', '-c', channel, '-p', path, '--reset'], check=True)
 
 
 def window_bindings():
@@ -193,6 +223,8 @@ def import_gnome(bundle_path, conflict='skip', dry_run=False, home=None, state_r
     paths = ast.literal_eval(gsettings('get', schema, 'custom-keybindings').removeprefix('@as '))
     existing = {p: ast.literal_eval(gsettings('get', 'org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:' + p, 'binding')) for p in paths}
     changes, skipped, backup = [], [], []
+    for name, value in bundle.get('xfwm4_settings', {}).items():
+        skipped.append(('xfwm4:/general/' + name, '此桌面设置仅适用于 Xfce', str(value).lower()))
     for item in bundle['shortcuts']:
         if item['group'] != 'commands':
             skipped.append((item['key'], 'GNOME 尚未支持此 Xfwm 动作', item['command']))
@@ -243,6 +275,7 @@ def import_bundle(bundle_path, conflict='skip', dry_run=False, home=None, state_
     bundle = read_bundle(bundle_path)
     home = Path(home or Path.home())
     changes, skipped, backup = [], [], []
+    setting_changes = []
     file_backup = []
     window_items = [item for item in bundle['shortcuts'] if item['group'] == 'xfwm4']
     actions = [item['command'] for item in window_items if item['command']]
@@ -301,12 +334,26 @@ def import_bundle(bundle_path, conflict='skip', dry_run=False, home=None, state_
         if old != 'true':
             backup.append({'path': path, 'value': old, 'type': 'bool'})
             overrides.append(path)
+    for name, value in bundle.get('xfwm4_settings', {}).items():
+        path, wanted = '/general/' + name, str(value).lower()
+        old = query(path, channel=WM_CHANNEL)
+        if old not in (None, 'true', 'false'):
+            raise RuntimeError('目标 Xfwm 布尔设置值无效：' + path)
+        if old == wanted:
+            continue
+        if old is not None and conflict == 'skip':
+            skipped.append(('xfwm4:' + path, old, wanted))
+            continue
+        setting_changes.append((path, wanted))
+        backup.append({'channel': WM_CHANNEL, 'path': path, 'value': old, 'type': 'bool'})
+        print('桌面设置：xfwm4:%s → %s' % (path, wanted))
+    all_changes = changes + [('xfwm4:' + path, value) for path, value in setting_changes]
     if autostart:
         print('Win 单键：安装 xcape 自启动（下次登录生效）')
     if dry_run:
-        return changes, skipped, None
-    if not changes and not file_backup:
-        return changes, skipped, None
+        return all_changes, skipped, None
+    if not all_changes and not file_backup:
+        return all_changes, skipped, None
     state_root = Path(state_root or state_directory(home))
     stamp = dt.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
     backup_path = state_root / stamp / 'restore.json'
@@ -324,7 +371,9 @@ def import_bundle(bundle_path, conflict='skip', dry_run=False, home=None, state_
         set_value(path, value)
     for path in overrides:
         set_value(path, 'true', 'bool')
-    return changes, skipped, backup_path
+    for path, value in setting_changes:
+        set_value(path, value, 'bool', channel=WM_CHANNEL)
+    return all_changes, skipped, backup_path
 
 
 def restore(restore_file, dry_run=False):
@@ -347,15 +396,16 @@ def restore(restore_file, dry_run=False):
             command = ['dconf', 'reset', item['path']] if not item['value'] else ['dconf', 'write', item['path'], item['value']]
             subprocess.run(command, check=True)
         else:
+            channel_args = {'channel': item['channel']} if 'channel' in item else {}
             if item['value'] is None:
-                reset(item['path'])
+                reset(item['path'], **channel_args)
             else:
-                set_value(item['path'], item['value'], item.get('type', 'string'))
+                set_value(item['path'], item['value'], item.get('type', 'string'), **channel_args)
     return len(data['entries'])
 
 
 def main():
-    parser = argparse.ArgumentParser(description='迁移当前全局快捷键，包括系统默认键及 Win 单键。')
+    parser = argparse.ArgumentParser(description='迁移当前全局快捷键、Win 单键及受支持的 Xfce 桌面设置。')
     sub = parser.add_subparsers(dest='action', required=True)
     exp = sub.add_parser('export', help='从当前电脑导出用户快捷键')
     exp.add_argument('--output', required=True)
@@ -374,7 +424,7 @@ def main():
     try:
         if args.action == 'export':
             data = export_bundle(args.output, args.current, args.system, scope=args.scope)
-            print('已导出 %d 条全局快捷键：%s；Win 单键：%s' % (len(data['shortcuts']), args.output, data.get('super_tap') or '无'))
+            print('已导出 %d 条全局快捷键、%d 项桌面设置：%s；Win 单键：%s' % (len(data['shortcuts']), len(data.get('xfwm4_settings', {})), args.output, data.get('super_tap') or '无'))
         elif args.action == 'import':
             target = desktop()
             if target == 'gnome':
@@ -383,11 +433,11 @@ def main():
                 raise RuntimeError('KDE Plasma 自动导入尚未实现；本次未迁移任何快捷键。')
             else:
                 changes, skipped, backup = import_bundle(args.bundle, args.conflict, args.dry_run, state_root=args.state_root)
-            print(('演练：将写入' if args.dry_run else '已写入') + ' %d 条快捷键；跳过 %d 条（冲突或不支持）。' % (len(changes), len(skipped)))
+            print(('演练：将写入' if args.dry_run else '已写入') + ' %d 项快捷键/桌面设置；跳过 %d 项（冲突或不支持）。' % (len(changes), len(skipped)))
             if backup: print('恢复文件：' + str(backup))
             for path, old, new in skipped: print('未迁移：%s（原因/当前：%s；迁移：%s）' % (path, old, new))
         else:
-            print(('演练：' if args.dry_run else '') + '已恢复 %d 条快捷键。' % restore(args.restore_file, args.dry_run))
+            print(('演练：' if args.dry_run else '') + '已恢复 %d 项快捷键/桌面设置。' % restore(args.restore_file, args.dry_run))
     except (RuntimeError, OSError, subprocess.CalledProcessError, json.JSONDecodeError, ET.ParseError) as error:
         raise SystemExit('操作失败：' + str(error))
 

@@ -138,3 +138,89 @@ class ShortcutKitTests(unittest.TestCase):
             bundle.write_text(json.dumps({'format_version': 1, 'desktop': 'xfce', 'shortcuts': [{'group': 'commands', 'key': '<Primary><Alt>t', 'command': 'terminal'}]}))
             kit.import_bundle(bundle, state_root=folder/'state')
             setter.assert_any_call('/commands/custom/override', 'true', 'bool')
+
+
+class XfwmSettingsTests(unittest.TestCase):
+    def test_zoom_import_conflicts_dry_run_idempotency_and_restore(self):
+        path = '/general/zoom_desktop'
+        for original in (None, 'true', 'false'):
+            for mode, dry_run in [('skip', False), ('replace', True), ('replace', False)]:
+                with self.subTest(original=original, mode=mode, dry_run=dry_run), tempfile.TemporaryDirectory() as folder:
+                    folder = Path(folder)
+                    bundle = folder/'bundle.json'
+                    bundle.write_text(json.dumps({'format_version': 1, 'desktop': 'xfce',
+                                                  'shortcuts': [], 'xfwm4_settings': {'zoom_desktop': False}}))
+                    live = {} if original is None else {(kit.WM_CHANNEL, path): original}
+                    before = dict(live)
+
+                    def getter(key, channel=kit.CHANNEL):
+                        return live.get((channel, key))
+
+                    def setter(key, value, value_type='string', channel=kit.CHANNEL):
+                        self.assertEqual((channel, key, value_type), (kit.WM_CHANNEL, path, 'bool'))
+                        live[(channel, key)] = value
+
+                    def resetter(key, channel=kit.CHANNEL):
+                        self.assertEqual(channel, kit.WM_CHANNEL)
+                        live.pop((channel, key), None)
+
+                    with patch('shortcut_kit.shutil.which', return_value='/usr/bin/xfconf-query'), \
+                            patch('shortcut_kit.query', side_effect=getter), \
+                            patch('shortcut_kit.set_value', side_effect=setter) as write, \
+                            patch('shortcut_kit.reset', side_effect=resetter):
+                        changes, skipped, backup = kit.import_bundle(bundle, mode, dry_run, state_root=folder/'state')
+                        conflict = original == 'true' and mode == 'skip'
+                        self.assertEqual(bool(skipped), conflict)
+                        if dry_run or original == 'false' or conflict:
+                            self.assertEqual(live, before)
+                            write.assert_not_called()
+                            self.assertIsNone(backup)
+                            self.assertFalse((folder/'state').exists())
+                        else:
+                            self.assertEqual(changes, [('xfwm4:' + path, 'false')])
+                            self.assertEqual(live[(kit.WM_CHANNEL, path)], 'false')
+                            entry = json.loads(backup.read_text())['entries'][0]
+                            self.assertEqual(entry, {'channel': 'xfwm4', 'path': path, 'type': 'bool', 'value': original})
+                            self.assertEqual(kit.import_bundle(bundle, state_root=folder/'state'), ([], [], None))
+                            kit.restore(backup)
+                            self.assertEqual(live, before)
+
+    def test_export_reads_live_zoom_instead_of_stale_xml(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            current, system = folder/'shortcuts.xml', folder/'system.xml'
+            current.write_text(xml(''))
+            system.write_text(xml('', section='default'))
+            (folder/'xfwm4.xml').write_text('<channel name="xfwm4"><property name="general">'
+                                          '<property name="zoom_desktop" type="bool" value="true"/>'
+                                          '</property></channel>')
+            with patch('shortcut_kit.config_xml', return_value=current), \
+                    patch('shortcut_kit.super_autostart', return_value=None), \
+                    patch('shortcut_kit.shutil.which', return_value='/usr/bin/xfconf-query'), \
+                    patch('shortcut_kit.query', return_value='false') as query:
+                data = kit.export_bundle(folder/'live.json', system=system)
+                self.assertEqual(data['xfwm4_settings'], {'zoom_desktop': False})
+                query.assert_called_once_with('/general/zoom_desktop', channel='xfwm4')
+                query.reset_mock()
+                data = kit.export_bundle(folder/'offline.json', current=current, system=system)
+                self.assertEqual(data['xfwm4_settings'], {'zoom_desktop': True})
+                query.assert_not_called()
+
+    def test_invalid_settings_rejected_before_writing(self):
+        for settings in (None, [], {'zoom_desktop': 'false'}, {'zoom_desktop': 0}, {'unknown': False}):
+            with self.subTest(settings=settings), tempfile.TemporaryDirectory() as folder:
+                bundle = Path(folder)/'bundle.json'
+                bundle.write_text(json.dumps({'format_version': 1, 'desktop': 'xfce',
+                                              'shortcuts': [], 'xfwm4_settings': settings}))
+                with self.assertRaisesRegex(RuntimeError, '桌面设置格式无效'):
+                    kit.read_bundle(bundle)
+
+    def test_legacy_bundle_leaves_desktop_settings_untouched(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bundle = Path(folder)/'bundle.json'
+            bundle.write_text(json.dumps({'format_version': 1, 'desktop': 'xfce', 'shortcuts': []}))
+            with patch('shortcut_kit.shutil.which', return_value='/usr/bin/xfconf-query'), \
+                    patch('shortcut_kit.query') as query, patch('shortcut_kit.set_value') as write:
+                self.assertEqual(kit.import_bundle(bundle, state_root=Path(folder)/'state'), ([], [], None))
+                query.assert_not_called()
+                write.assert_not_called()

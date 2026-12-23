@@ -15,6 +15,14 @@ bash install.sh --replace
 
 已有项目先执行 `git pull --ff-only`。`--replace` 将迁移包中的按键设为旧电脑的对应动作，修改前自动备份。对 Xfwm 窗口动作，还会清理目标电脑上同一动作的旧绑定；其他无关绑定保留。省略该参数会保留目标电脑已占用的按键及同动作旧绑定，并逐项报告冲突。
 
+### 关闭 Alt + 滚轮的整屏缩放
+
+当前快照还记录了 `xfwm4` 通道的 `/general/zoom_desktop=false`。它是窗口管理器的桌面设置，不是键盘绑定；应用后 `Alt + 滚轮` 不再放大整个屏幕，普通滚动和应用内部缩放不受影响。
+
+运行 `bash install.sh --check --replace` 可预览，再用 `bash install.sh --replace` 应用。该设置立即生效并持久保存，修改前的值会随其他配置备份，`--restore` 可恢复。未加 `--replace` 时，如果目标电脑已明确开启缩放，会保留原值并报告冲突。
+
+后续导出会同步读取当前桌面缩放设置；旧迁移文件缺少 `xfwm4_settings` 时不会改动目标电脑的缩放偏好。GNOME 会报告此设置不支持，不会尝试写入 Xfce 配置。
+
 ### 修复 Alt+↑/↓ 无效
 
 旧版本合并配置后，可能同时留下 Alt+F10 和 Alt+↑（最大化／还原）、Alt+F9 和 Alt+↓（最小化）。Xfwm 每个动作只使用一个绑定，因此重复配置可能使方向键失效。新版通过实时 xfconf 查询发现重复项，备份后移除旧键，并重新注册迁移键。即使方向键的配置原本已经存在，也会执行修复。
@@ -64,7 +72,7 @@ sudo pacman -S --needed xcape
 bash install.sh --restore
 ```
 
-备份位于 `~/.local/state/manjaro-shortcut-kit/backups/`（支持 XDG_STATE_HOME），包含改动前的快捷键和 xcape 自启动文件。恢复自启动文件后需重新登录。无实际改动的 Xfce 导入不会生成空备份。
+备份位于 `~/.local/state/manjaro-shortcut-kit/backups/`（支持 XDG_STATE_HOME），包含改动前的快捷键、受支持的 Xfwm 桌面设置和 xcape 自启动文件。恢复自启动文件后需重新登录。无实际改动的 Xfce 导入不会生成空备份。
 
 ## 刷新源电脑快照
 
@@ -73,11 +81,11 @@ python3 shortcut_kit.py export --output payload/user-shortcuts.json
 python3 -m unittest discover -s tests -v
 ```
 
-读取 Xfce 用户配置的 commands/custom、xfwm4/custom；当组未启用 custom/override 时才使用系统 default。不会把已被用户停用的默认键重新加入源快照。Win 单键设置也会检测并写入快照。若确实只需要旧版的差异导出，可指定 `--scope custom`。
+读取 Xfce 用户配置的 commands/custom、xfwm4/custom；当组未启用 custom/override 时才使用系统 default。不会把已被用户停用的默认键重新加入源快照。Win 单键设置也会检测并写入快照。桌面缩放优先读取实时 xfconf，避免磁盘 XML 尚未更新；指定 `--current` 时改读同目录下的 `xfwm4.xml`。若确实只需要旧版的差异快捷键导出，可指定 `--scope custom`，桌面缩放仍随快照保存。
 
 ## 桌面兼容范围
 
-- **Xfce**：完整导入源快照的命令键、窗口管理器键；X11 支持源电脑的 Win 单键映射。
+- **Xfce**：完整导入源快照的命令键、窗口管理器键及桌面缩放偏好；X11 支持源电脑的 Win 单键映射。
 - **GNOME**：目前仅部分命令键可导入，Ctrl+Alt+T 会选择已安装的 GNOME 终端；Xfce 专属命令和窗口动作会逐项报告未支持。Win 单键保留 GNOME 原生行为。
 - **KDE Plasma**：自动导入尚未实现，运行会明确停止。旧 README 提及的“KDE 导入助手”并不存在，不能认为已支持。
 

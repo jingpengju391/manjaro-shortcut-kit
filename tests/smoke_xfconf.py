@@ -15,9 +15,17 @@ def child():
     state = Path(os.environ['XDG_STATE_HOME'])
     config = Path(os.environ['XDG_CONFIG_HOME'])
     bundle = ROOT / 'payload/user-shortcuts.json'
+    kit.set_value('/general/zoom_desktop', 'true', 'bool', channel='xfwm4')
+    preview = kit.import_bundle(bundle, conflict='replace', dry_run=True, state_root=state/'backups')
+    assert ('xfwm4:/general/zoom_desktop', 'false') in preview[0]
+    assert preview[2] is None
+    assert not (state/'backups').exists()
+    assert kit.query('/general/zoom_desktop', channel='xfwm4') == 'true'
     changes, skipped, backup = kit.import_bundle(bundle, conflict='replace', state_root=state/'backups')
     assert not skipped, skipped
-    assert len(changes) == len(kit.read_bundle(bundle)['shortcuts'])
+    assert len(changes) == len(kit.read_bundle(bundle)['shortcuts']) + 1
+    assert kit.query('/general/zoom_desktop', channel='xfwm4') == 'false'
+    assert kit.xfwm4_settings(config/'shortcuts.xml', live=True) == {'zoom_desktop': False}
     assert kit.query('/commands/custom/<Primary><Alt>t') == 'exo-open --launch TerminalEmulator'
     assert kit.query('/commands/custom/<Primary><Alt>q') == str(Path.home() / '.local/bin/qq-show')
     assert kit.query('/commands/custom/<Primary><Alt>w') == str(Path.home() / '.local/bin/wechat-show')
@@ -42,10 +50,11 @@ def child():
     kit.reset('/xfwm4/custom/<Alt>F10')
     kit.reset('/xfwm4/custom/<Alt>F9')
     kit.restore(backup)
+    assert kit.query('/general/zoom_desktop', channel='xfwm4') == 'true'
     assert kit.query('/commands/custom/<Primary><Alt>t') is None
     assert kit.query('/commands/custom/override') is None
     assert not (config/'autostart/xcape.desktop').exists()
-    print('PASS: all bindings, terminal, Super, duplicate window actions, idempotency, backup and restore')
+    print('PASS: all bindings, terminal, Super, duplicate window actions, desktop zoom, dry run, idempotency, backup and restore')
 
 
 if __name__ == '__main__':
