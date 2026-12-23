@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import patch
 
 import sys
 sys.path.insert(0, str(Path(__file__).parents[1]))
@@ -141,6 +141,19 @@ class ShortcutKitTests(unittest.TestCase):
             setter.assert_any_call('/commands/custom/override', 'true', 'bool')
 
 
+class PanelTests(unittest.TestCase):
+    def test_only_active_horizontal_bottom_panels(self):
+        props = {'/panels': '13'}
+        for n in range(14):
+            props[f'/panels/panel-{n}/position'] = f'p={n};x=0;y=0'
+        props['/panels/panel-13/position'] = 'p=8;x=0;y=0'
+        self.assertEqual(list(kit.bottom_panels(props)), [f'/panels/panel-{n}/' for n in (4, 8, 10, 12)])
+        props['/panels'] = '[4,8,9,10]'
+        props['/panels/panel-4/mode'] = '1'
+        props['/panels/panel-8/mode'] = '2'
+        self.assertEqual(list(kit.bottom_panels(props)), ['/panels/panel-10/'])
+
+
 class XfwmSettingsTests(unittest.TestCase):
     def test_zoom_import_conflicts_dry_run_idempotency_and_restore(self):
         path = '/general/zoom_desktop'
@@ -186,7 +199,8 @@ class XfwmSettingsTests(unittest.TestCase):
                             kit.restore(backup)
                             self.assertEqual(live, before)
 
-    def test_export_reads_live_zoom_instead_of_stale_xml(self):
+    @patch('shortcut_kit.panel_properties', return_value={})
+    def test_export_reads_live_zoom_instead_of_stale_xml(self, _panels):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
             current, system = folder/'shortcuts.xml', folder/'system.xml'
@@ -201,7 +215,7 @@ class XfwmSettingsTests(unittest.TestCase):
                     patch('shortcut_kit.query', return_value='false') as query:
                 data = kit.export_bundle(folder/'live.json', system=system)
                 self.assertEqual(data['xfwm4_settings'], {'zoom_desktop': False})
-                self.assertIn(call('/general/zoom_desktop', channel='xfwm4'), query.call_args_list)
+                query.assert_called_once_with('/general/zoom_desktop', channel='xfwm4')
                 query.reset_mock()
                 data = kit.export_bundle(folder/'offline.json', current=current, system=system)
                 self.assertEqual(data['xfwm4_settings'], {'zoom_desktop': True})

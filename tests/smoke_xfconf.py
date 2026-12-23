@@ -18,9 +18,15 @@ def child():
     kit.touchpads = lambda: ['Test:01 Touchpad']
     tapping = '/Test01_Touchpad/Properties/libinput_Tapping_Enabled'
     kit.set_value(tapping, '0', 'int', channel='pointers')
-    panel = '/panels/panel-0/'
+    kit.set_array_value('/panels', [1, 7], 'int')
+    top = '/panels/panel-1/'
+    kit.set_value(top + 'position', 'p=9;x=0;y=0', channel='xfce4-panel')
+    panel = '/panels/panel-7/'
+
     def rgba():
-        return [float(value) for value in __import__('re').findall(r'-?(?:\d+\.?\d*|\.\d+)', kit.query(panel + 'background-rgba', channel='xfce4-panel') or '')][-4:]
+        raw = kit.query(panel + 'background-rgba', channel='xfce4-panel')
+        return [float(v) for v in raw.splitlines()[1:] if v.strip()]
+
     kit.set_value(panel + 'position', 'p=8;x=0;y=0', channel='xfce4-panel')
     kit.set_value(panel + 'autohide-behavior', '0', 'uint', channel='xfce4-panel')
     kit.set_value(panel + 'background-style', '0', 'uint', channel='xfce4-panel')
@@ -30,6 +36,7 @@ def child():
     assert ('xfwm4:/general/zoom_desktop', 'false') in preview[0]
     assert ('pointers:' + tapping, '1') in preview[0]
     assert ('xfce4-panel:' + panel + 'autohide-behavior', '2') in preview[0]
+    assert rgba() == [0.1, 0.2, 0.3, 1.0]
     assert kit.query(tapping, channel='pointers') == '0'
     assert preview[2] is None
     assert not (state/'backups').exists()
@@ -41,6 +48,8 @@ def child():
     assert kit.query(panel + 'autohide-behavior', channel='xfce4-panel') == '2'
     assert kit.query(panel + 'background-style', channel='xfce4-panel') == '1'
     assert rgba() == [0.85, 0.05, 0.05, 0.0]
+    assert kit.query(top + 'autohide-behavior', channel='xfce4-panel') is None
+    assert kit.panel_settings(live=True) == kit.read_bundle(bundle)['xfce4_panel_settings']
     assert kit.query('/general/zoom_desktop', channel='xfwm4') == 'false'
     assert kit.xfwm4_settings(config/'shortcuts.xml', live=True) == {'zoom_desktop': False}
     assert kit.query('/commands/custom/<Primary><Alt>t') == 'exo-open --launch TerminalEmulator'
@@ -75,7 +84,7 @@ def child():
     assert kit.query('/commands/custom/<Primary><Alt>t') is None
     assert kit.query('/commands/custom/override') is None
     assert not (config/'autostart/xcape.desktop').exists()
-    print('PASS: all bindings, terminal, Super, duplicate window actions, desktop zoom, tap to click, dry run, idempotency, backup and restore')
+    print('PASS: all bindings, terminal, Super, duplicate window actions, desktop zoom, bottom panel, tap to click, dry run, idempotency, backup and restore')
 
 
 if __name__ == '__main__':
