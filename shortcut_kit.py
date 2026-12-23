@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,8 @@ import xml.etree.ElementTree as ET
 FORMAT_VERSION = 1
 CHANNEL = 'xfce4-keyboard-shortcuts'
 WM_CHANNEL = 'xfwm4'
+POINTER_CHANNEL = 'pointers'
+GNOME_TOUCHPAD = 'org.gnome.desktop.peripherals.touchpad'
 WM_BOOL_SETTINGS = ('zoom_desktop',)
 GROUPS = ('commands', 'xfwm4')
 DEFAULT_XML = Path('/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml')
@@ -32,7 +35,6 @@ def normalize_key(key):
              '<Shift>': '<Shift>', '<Super>': '<Super>'}
     modifiers = []
     rest = key
-    import re
     for token in re.findall(r'<[^>]+>', key):
         rest = rest.replace(token, '', 1)
         modifiers.append(names.get(token, token))
@@ -146,6 +148,7 @@ def export_bundle(output, current=None, system=DEFAULT_XML, home=None, scope='al
         'desktop': 'xfce',
         'scope': scope,
         'super_tap': super_autostart(home),
+        'enable_tap_to_click': True,
         'xfwm4_settings': xfwm4_settings(current, live=live),
         'created_at': dt.datetime.now(dt.timezone.utc).isoformat(),
         'shortcuts': [{**entry, 'command': portable(entry['command'], home)} for entry in bindings],
@@ -160,6 +163,8 @@ def read_bundle(path):
     data = json.loads(Path(path).read_text())
     if data.get('format_version') != FORMAT_VERSION or data.get('desktop') != 'xfce':
         raise RuntimeError('不是受支持的 Xfce 快捷键迁移文件。')
+    if not isinstance(data.get('enable_tap_to_click', False), bool):
+        raise RuntimeError('enable_tap_to_click 必须是布尔值。')
     items = data.get('shortcuts')
     if not isinstance(items, list) or any(not isinstance(x, dict) or x.get('group') not in GROUPS or not isinstance(x.get('key'), str) or not isinstance(x.get('command'), str) for x in items):
         raise RuntimeError('快捷键迁移文件格式无效。')
@@ -210,12 +215,49 @@ def gsettings(*args):
     return subprocess.check_output(['gsettings', *args], text=True).strip()
 
 
+def touchpads():
+    """Use currently attached input devices, never stale Xfce pointer profiles."""
+    try:
+        devices = subprocess.check_output(
+            ['udevadm', 'info', '--export-db', '--subsystem-match=input',
+             '--property-match=ID_INPUT_TOUCHPAD=1'], text=True, errors='replace',
+            stderr=subprocess.PIPE)
+    except (OSError, subprocess.CalledProcessError):
+        print('触摸板：无法通过 udev 检测设备，跳过轻触点击。')
+        return []
+    names = set()
+    for device in devices.split('\n\n'):
+        lines = device.splitlines()
+        if 'E: ID_INPUT_TOUCHPAD=1' not in lines:
+            continue
+        # Only the parent input record has NAME. Its event/mouse nodes repeat the tag.
+        for line in lines:
+            if line.startswith('E: NAME='):
+                name = line.removeprefix('E: NAME=').strip('"')
+                if name:
+                    names.add(name)
+    if not names:
+        print('触摸板：未检测到触摸板，跳过轻触点击。')
+    return sorted(names)
+
+
+def xfce_tapping_paths():
+    devices = touchpads()
+    if devices and os.environ.get('XDG_SESSION_TYPE') == 'wayland':
+        print('触摸板：Xfce Wayland 由合成器管理输入，跳过轻触点击。')
+        return []
+    # Match xfsettingsd's device-name conversion for the pointers channel.
+    keys = {re.sub(r'[^a-zA-Z0-9_-]', '', name.replace(' ', '_')) for name in devices}
+    return [f'/{key}/Properties/libinput_Tapping_Enabled' for key in sorted(keys) if key]
+
+
 def import_gnome(bundle_path, conflict='skip', dry_run=False, home=None, state_root=None):
     """Install command shortcuts through GNOME's supported custom-keybinding API."""
     if not shutil.which('gsettings') or not shutil.which('dconf'):
         raise RuntimeError('GNOME 导入需要 gsettings 和 dconf。')
     schema = 'org.gnome.settings-daemon.plugins.media-keys'
-    if schema not in gsettings('list-schemas').splitlines():
+    schemas = gsettings('list-schemas').splitlines()
+    if schema not in schemas:
         raise RuntimeError('此 GNOME 未提供自定义全局快捷键接口。')
     bundle = read_bundle(bundle_path)
     home = Path(home or Path.home())
@@ -253,8 +295,24 @@ def import_gnome(bundle_path, conflict='skip', dry_run=False, home=None, state_r
         if path not in paths:
             backup.append({'path': base[:-1], 'value': subprocess.run(['dconf', 'read', base[:-1]], capture_output=True, text=True).stdout.strip()})
         changes.append((path, key, command))
-    if dry_run:
-        return changes, skipped, None
+    all_changes = changes.copy()
+    tap_path = '/org/gnome/desktop/peripherals/touchpad/tap-to-click'
+    enable_tapping = False
+    if bundle.get('enable_tap_to_click') and touchpads():
+        if GNOME_TOUCHPAD not in schemas or 'tap-to-click' not in gsettings('list-keys', GNOME_TOUCHPAD).splitlines():
+            skipped.append((tap_path, '此 GNOME 不支持轻触点击', 'true'))
+        elif gsettings('get', GNOME_TOUCHPAD, 'tap-to-click') == 'true':
+            print('触摸板：轻触点击已开启。')
+        elif gsettings('writable', GNOME_TOUCHPAD, 'tap-to-click') != 'true':
+            skipped.append((tap_path, '轻触点击设置不可写', 'true'))
+        else:
+            old = subprocess.check_output(['dconf', 'read', tap_path], text=True).strip()
+            backup.append({'path': tap_path, 'value': old})
+            all_changes.append((tap_path, 'true'))
+            enable_tapping = True
+            print('触摸板：开启轻触点击。')
+    if dry_run or not all_changes:
+        return all_changes, skipped, None
     state_root = Path(state_root or state_directory(home))
     backup_path = state_root / dt.datetime.now().strftime('%Y%m%d-%H%M%S-%f') / 'restore.json'
     backup_path.parent.mkdir(parents=True, exist_ok=False)
@@ -266,7 +324,9 @@ def import_gnome(bundle_path, conflict='skip', dry_run=False, home=None, state_r
         if path not in paths: paths.append(path)
     if changes:
         subprocess.run(['gsettings', 'set', schema, 'custom-keybindings', repr(paths)], check=True)
-    return changes, skipped, backup_path
+    if enable_tapping:
+        subprocess.run(['gsettings', 'set', GNOME_TOUCHPAD, 'tap-to-click', 'true'], check=True)
+    return all_changes, skipped, backup_path
 
 
 def import_bundle(bundle_path, conflict='skip', dry_run=False, home=None, state_root=None):
@@ -344,10 +404,22 @@ def import_bundle(bundle_path, conflict='skip', dry_run=False, home=None, state_
         if old is not None and conflict == 'skip':
             skipped.append(('xfwm4:' + path, old, wanted))
             continue
-        setting_changes.append((path, wanted))
+        setting_changes.append((WM_CHANNEL, path, wanted, 'bool'))
         backup.append({'channel': WM_CHANNEL, 'path': path, 'value': old, 'type': 'bool'})
         print('桌面设置：xfwm4:%s → %s' % (path, wanted))
-    all_changes = changes + [('xfwm4:' + path, value) for path, value in setting_changes]
+    if bundle.get('enable_tap_to_click'):
+        for path in xfce_tapping_paths():
+            old = query(path, channel=POINTER_CHANNEL)
+            if old == '1':
+                print('触摸板：%s 轻触点击已开启。' % path.split('/')[1])
+                continue
+            if old not in (None, '0'):
+                skipped.append(('pointers:' + path, '轻触点击设置值无效：' + old, '1'))
+                continue
+            setting_changes.append((POINTER_CHANNEL, path, '1', 'int'))
+            backup.append({'channel': POINTER_CHANNEL, 'path': path, 'value': old, 'type': 'int'})
+            print('触摸板：%s → 开启轻触点击' % path.split('/')[1])
+    all_changes = changes + [(channel + ':' + path, value) for channel, path, value, _ in setting_changes]
     if autostart:
         print('Win 单键：安装 xcape 自启动（下次登录生效）')
     if dry_run:
@@ -371,8 +443,8 @@ def import_bundle(bundle_path, conflict='skip', dry_run=False, home=None, state_
         set_value(path, value)
     for path in overrides:
         set_value(path, 'true', 'bool')
-    for path, value in setting_changes:
-        set_value(path, value, 'bool', channel=WM_CHANNEL)
+    for channel, path, value, value_type in setting_changes:
+        set_value(path, value, value_type, channel=channel)
     return all_changes, skipped, backup_path
 
 

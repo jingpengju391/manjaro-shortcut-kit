@@ -15,15 +15,21 @@ def child():
     state = Path(os.environ['XDG_STATE_HOME'])
     config = Path(os.environ['XDG_CONFIG_HOME'])
     bundle = ROOT / 'payload/user-shortcuts.json'
+    kit.touchpads = lambda: ['Test:01 Touchpad']
+    tapping = '/Test01_Touchpad/Properties/libinput_Tapping_Enabled'
+    kit.set_value(tapping, '0', 'int', channel='pointers')
     kit.set_value('/general/zoom_desktop', 'true', 'bool', channel='xfwm4')
     preview = kit.import_bundle(bundle, conflict='replace', dry_run=True, state_root=state/'backups')
     assert ('xfwm4:/general/zoom_desktop', 'false') in preview[0]
+    assert ('pointers:' + tapping, '1') in preview[0]
+    assert kit.query(tapping, channel='pointers') == '0'
     assert preview[2] is None
     assert not (state/'backups').exists()
     assert kit.query('/general/zoom_desktop', channel='xfwm4') == 'true'
     changes, skipped, backup = kit.import_bundle(bundle, conflict='replace', state_root=state/'backups')
     assert not skipped, skipped
-    assert len(changes) == len(kit.read_bundle(bundle)['shortcuts']) + 1
+    assert len(changes) == len(kit.read_bundle(bundle)['shortcuts']) + 2
+    assert kit.query(tapping, channel='pointers') == '1'
     assert kit.query('/general/zoom_desktop', channel='xfwm4') == 'false'
     assert kit.xfwm4_settings(config/'shortcuts.xml', live=True) == {'zoom_desktop': False}
     assert kit.query('/commands/custom/<Primary><Alt>t') == 'exo-open --launch TerminalEmulator'
@@ -50,11 +56,12 @@ def child():
     kit.reset('/xfwm4/custom/<Alt>F10')
     kit.reset('/xfwm4/custom/<Alt>F9')
     kit.restore(backup)
+    assert kit.query(tapping, channel='pointers') == '0'
     assert kit.query('/general/zoom_desktop', channel='xfwm4') == 'true'
     assert kit.query('/commands/custom/<Primary><Alt>t') is None
     assert kit.query('/commands/custom/override') is None
     assert not (config/'autostart/xcape.desktop').exists()
-    print('PASS: all bindings, terminal, Super, duplicate window actions, desktop zoom, dry run, idempotency, backup and restore')
+    print('PASS: all bindings, terminal, Super, duplicate window actions, desktop zoom, tap to click, dry run, idempotency, backup and restore')
 
 
 if __name__ == '__main__':

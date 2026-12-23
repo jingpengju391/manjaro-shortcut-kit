@@ -15,6 +15,14 @@ bash install.sh --replace
 
 已有项目先执行 `git pull --ff-only`。`--replace` 将迁移包中的按键设为旧电脑的对应动作，修改前自动备份。对 Xfwm 窗口动作，还会清理目标电脑上同一动作的旧绑定；其他无关绑定保留。省略该参数会保留目标电脑已占用的按键及同动作旧绑定，并逐项报告冲突。
 
+### 触摸板轻触点击
+
+运行 `bash install.sh` 时，安装器通过 `udevadm` 检测当前连接的触摸板。有触摸板就自动开启轻触点击，无需 `--replace`。单指轻点即可单击，原来的物理按压仍可使用。没有触摸板、设备检测失败或已经开启时，跳过此项。普通鼠标和其他触摸板偏好保持不变。
+
+在 Xfce/X11 上，安装器为每个检测到的触摸板保存 libinput 设置。在 GNOME 上，安装器使用系统的 `tap-to-click` 设置。Xfce Wayland 会跳过此项。使用 `bash install.sh --check` 可预览检测结果，`bash install.sh --restore` 可恢复上次导入前的设置。
+
+项目自带和新导出的迁移文件都默认包含 `"enable_tap_to_click": true`，不记录源电脑的设备名。设为 `false` 或使用缺少该字段的旧迁移文件时，安装器保留目标电脑原有的轻触点击设置。
+
 ### 关闭 Alt + 滚轮的整屏缩放
 
 当前快照还记录了 `xfwm4` 通道的 `/general/zoom_desktop=false`。它是窗口管理器的桌面设置，不是键盘绑定；应用后 `Alt + 滚轮` 不再放大整个屏幕，普通滚动和应用内部缩放不受影响。
@@ -72,7 +80,7 @@ sudo pacman -S --needed xcape
 bash install.sh --restore
 ```
 
-备份位于 `~/.local/state/manjaro-shortcut-kit/backups/`（支持 XDG_STATE_HOME），包含改动前的快捷键、受支持的 Xfwm 桌面设置和 xcape 自启动文件。恢复自启动文件后需重新登录。无实际改动的 Xfce 导入不会生成空备份。
+备份位于 `~/.local/state/manjaro-shortcut-kit/backups/`（支持 XDG_STATE_HOME），包含改动前的快捷键、触摸板轻触点击设置、受支持的 Xfwm 桌面设置和 xcape 自启动文件。恢复自启动文件后需重新登录。无实际改动的导入不会生成空备份。
 
 ## 刷新源电脑快照
 

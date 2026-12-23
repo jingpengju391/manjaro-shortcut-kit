@@ -108,6 +108,7 @@ class ShortcutKitTests(unittest.TestCase):
             system.write_text(xml(bindings + '<property name="F9" type="string" value="disabled"/>', section='default'))
             current.write_text(xml(bindings + '<property name="override" type="bool" value="true"/>'))
             result = kit.export_bundle(folder/'out.json', current, system, home=folder)
+            self.assertIs(result['enable_tap_to_click'], True)
             self.assertEqual({x['key'] for x in result['shortcuts']}, {'<Primary><Alt>t', '<Super>e'})
             self.assertEqual(result['scope'], 'all')
             current.write_text(xml(''))
@@ -224,3 +225,107 @@ class XfwmSettingsTests(unittest.TestCase):
                 self.assertEqual(kit.import_bundle(bundle, state_root=Path(folder)/'state'), ([], [], None))
                 query.assert_not_called()
                 write.assert_not_called()
+
+
+@patch.dict('os.environ', {'XDG_SESSION_TYPE': 'x11'})
+class TouchpadTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.bundle = self.root / 'bundle.json'
+        self.bundle.write_text(json.dumps({'format_version': 1, 'desktop': 'xfce',
+                                           'shortcuts': [], 'enable_tap_to_click': True}))
+        which = patch('shortcut_kit.shutil.which', return_value='/usr/bin/tool')
+        which.start()
+        self.addCleanup(which.stop)
+
+    @patch('shortcut_kit.subprocess.check_output')
+    def test_only_current_udev_touchpads_have_paths(self, output):
+        output.return_value = (
+            'E: NAME="Mouse Touchpad"\nE: ID_INPUT_MOUSE=1\n\n'
+            'E: NAME="Touchscreen"\nE: ID_INPUT_TOUCHSCREEN=1\n\n'
+            'E: NAME="MSFT0001:01 06CB:CE44 Touchpad"\nE: ID_INPUT_TOUCHPAD=1\n\n'
+            'E: NAME="SynPS/2 Synaptics TouchPad"\nE: ID_INPUT_TOUCHPAD=1\n\n'
+            'E: NAME="SynPS/2 Synaptics TouchPad"\nE: ID_INPUT_TOUCHPAD=1\n\n'
+            'E: DEVNAME=/dev/input/event3\nE: ID_INPUT_TOUCHPAD=1\n')
+        self.assertEqual(kit.xfce_tapping_paths(), [
+            '/MSFT000101_06CBCE44_Touchpad/Properties/libinput_Tapping_Enabled',
+            '/SynPS2_Synaptics_TouchPad/Properties/libinput_Tapping_Enabled'])
+
+    @patch('shortcut_kit.query')
+    @patch('shortcut_kit.set_value')
+    @patch('shortcut_kit.subprocess.check_output')
+    def test_no_touchpad_or_unavailable_detection_does_nothing(self, output, write, query):
+        output.return_value = 'E: NAME="Mouse"\nE: ID_INPUT_MOUSE=1\n'
+        for error in (None, FileNotFoundError()):
+            output.side_effect = error
+            self.assertEqual(kit.import_bundle(self.bundle, state_root=self.root), ([], [], None))
+        query.assert_not_called()
+        write.assert_not_called()
+
+    @patch.dict('os.environ', {'XDG_SESSION_TYPE': 'wayland'})
+    @patch('shortcut_kit.touchpads', return_value=['Touchpad'])
+    @patch('shortcut_kit.query')
+    def test_xfce_wayland_leaves_pointers_alone(self, query, _devices):
+        self.assertEqual(kit.import_bundle(self.bundle, state_root=self.root), ([], [], None))
+        query.assert_not_called()
+
+    @patch('shortcut_kit.touchpads', return_value=['A', 'B', 'C'])
+    @patch('shortcut_kit.reset')
+    @patch('shortcut_kit.set_value')
+    @patch('shortcut_kit.query')
+    def test_default_import_enables_disabled_and_unset_only_and_restores(self, query, write, reset, _devices):
+        a, b = [f'/{name}/Properties/libinput_Tapping_Enabled' for name in 'AB']
+        query.side_effect = ['0', None, '1'] * 2 + ['1'] * 3
+        preview = kit.import_bundle(self.bundle, dry_run=True, state_root=self.root)
+        self.assertEqual(preview, ([('pointers:' + a, '1'), ('pointers:' + b, '1')], [], None))
+        write.assert_not_called()
+        changes, skipped, backup = kit.import_bundle(self.bundle, state_root=self.root)
+        self.assertEqual((changes, skipped), preview[:2])
+        self.assertEqual(write.call_count, 2)
+        for path in (a, b):
+            write.assert_any_call(path, '1', 'int', channel='pointers')
+        self.assertEqual(kit.import_bundle(self.bundle, state_root=self.root), ([], [], None))
+        self.assertEqual(write.call_count, 2)
+        kit.restore(backup)
+        write.assert_called_with(a, '0', 'int', channel='pointers')
+        reset.assert_called_once_with(b, channel='pointers')
+
+    @patch('shortcut_kit.touchpads')
+    def test_disabled_or_invalid_flag_never_probes_devices(self, devices):
+        bundle = json.loads(self.bundle.read_text())
+        bundle['enable_tap_to_click'] = False
+        self.bundle.write_text(json.dumps(bundle))
+        self.assertEqual(kit.import_bundle(self.bundle, state_root=self.root), ([], [], None))
+        bundle['enable_tap_to_click'] = 'false'
+        self.bundle.write_text(json.dumps(bundle))
+        with self.assertRaisesRegex(RuntimeError, 'enable_tap_to_click'):
+            kit.import_bundle(self.bundle, state_root=self.root)
+        devices.assert_not_called()
+
+    @patch('shortcut_kit.touchpads')
+    @patch('shortcut_kit.gsettings')
+    @patch('shortcut_kit.subprocess.check_output', return_value='false\n')
+    @patch('shortcut_kit.subprocess.run')
+    def test_gnome_checks_hardware_and_restores_tapping(self, run, read, settings, devices):
+        schema = 'org.gnome.settings-daemon.plugins.media-keys'
+        path = '/org/gnome/desktop/peripherals/touchpad/tap-to-click'
+        settings.side_effect = lambda *args: {
+            ('list-schemas',): schema + '\n' + kit.GNOME_TOUCHPAD,
+            ('get', schema, 'custom-keybindings'): '[]',
+            ('list-keys', kit.GNOME_TOUCHPAD): 'tap-to-click',
+            ('get', kit.GNOME_TOUCHPAD, 'tap-to-click'): 'false',
+            ('writable', kit.GNOME_TOUCHPAD, 'tap-to-click'): 'true',
+        }[args]
+        devices.return_value = []
+        self.assertEqual(kit.import_gnome(self.bundle, state_root=self.root), ([], [], None))
+        read.assert_not_called()
+        devices.return_value = ['Touchpad']
+        preview = kit.import_gnome(self.bundle, dry_run=True, state_root=self.root)
+        self.assertEqual(preview, ([(path, 'true')], [], None))
+        run.assert_not_called()
+        _, _, backup = kit.import_gnome(self.bundle, state_root=self.root)
+        run.assert_called_once_with(['gsettings', 'set', kit.GNOME_TOUCHPAD, 'tap-to-click', 'true'], check=True)
+        kit.restore(backup)
+        run.assert_called_with(['dconf', 'write', path, 'false'], check=True)

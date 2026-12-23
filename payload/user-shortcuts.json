@@ -3,6 +3,7 @@
   "desktop": "xfce",
   "scope": "all",
   "super_tap": "Super_L=Alt_L|F1",
+  "enable_tap_to_click": true,
   "xfwm4_settings": {
     "zoom_desktop": false
   },
