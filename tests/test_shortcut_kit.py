@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import sys
 sys.path.insert(0, str(Path(__file__).parents[1]))
@@ -201,7 +201,7 @@ class XfwmSettingsTests(unittest.TestCase):
                     patch('shortcut_kit.query', return_value='false') as query:
                 data = kit.export_bundle(folder/'live.json', system=system)
                 self.assertEqual(data['xfwm4_settings'], {'zoom_desktop': False})
-                query.assert_called_once_with('/general/zoom_desktop', channel='xfwm4')
+                self.assertIn(call('/general/zoom_desktop', channel='xfwm4'), query.call_args_list)
                 query.reset_mock()
                 data = kit.export_bundle(folder/'offline.json', current=current, system=system)
                 self.assertEqual(data['xfwm4_settings'], {'zoom_desktop': True})

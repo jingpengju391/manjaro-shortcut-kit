@@ -17,6 +17,7 @@ FORMAT_VERSION = 1
 CHANNEL = 'xfce4-keyboard-shortcuts'
 WM_CHANNEL = 'xfwm4'
 POINTER_CHANNEL = 'pointers'
+PANEL_CHANNEL = 'xfce4-panel'
 GNOME_TOUCHPAD = 'org.gnome.desktop.peripherals.touchpad'
 WM_BOOL_SETTINGS = ('zoom_desktop',)
 GROUPS = ('commands', 'xfwm4')
@@ -150,6 +151,7 @@ def export_bundle(output, current=None, system=DEFAULT_XML, home=None, scope='al
         'super_tap': super_autostart(home),
         'enable_tap_to_click': True,
         'xfwm4_settings': xfwm4_settings(current, live=live),
+        'xfce4_panel_settings': panel_settings(current, live=live),
         'created_at': dt.datetime.now(dt.timezone.utc).isoformat(),
         'shortcuts': [{**entry, 'command': portable(entry['command'], home)} for entry in bindings],
     }
@@ -171,12 +173,76 @@ def read_bundle(path):
     settings = data.get('xfwm4_settings', {})
     if not isinstance(settings, dict) or any(name not in WM_BOOL_SETTINGS or not isinstance(value, bool) for name, value in settings.items()):
         raise RuntimeError('Xfwm 桌面设置格式无效，仅支持布尔型 zoom_desktop。')
+    panel = data.get('xfce4_panel_settings', {})
+    if not isinstance(panel, dict) or any(key not in {'autohide_behavior', 'background_style', 'background_rgba'} for key in panel):
+        raise RuntimeError('Xfce 面板设置格式无效。')
+    if panel and (not isinstance(panel.get('autohide_behavior'), int) or not isinstance(panel.get('background_style'), int)
+                  or not isinstance(panel.get('background_rgba'), list) or len(panel['background_rgba']) != 4
+                  or any(not isinstance(value, (int, float)) for value in panel['background_rgba'])):
+        raise RuntimeError('Xfce 面板设置格式无效。')
     return data
 
 
 def query(path, channel=CHANNEL):
     result = subprocess.run(['xfconf-query', '-c', channel, '-p', path], capture_output=True, text=True)
     return result.stdout.rstrip('\n') if result.returncode == 0 else None
+
+
+def set_array_value(path, values, value_type='double', channel=PANEL_CHANNEL):
+    command = ['xfconf-query', '-c', channel, '-p', path, '--create', '--force-array']
+    for value in values:
+        command.extend(['-t', value_type, '-s', str(value)])
+    subprocess.run(command, check=True)
+
+
+def panel_bottom_ids():
+    """Return currently configured bottom panels (p=8/9/10)."""
+    result = []
+    try:
+        paths = subprocess.check_output(['xfconf-query', '-c', PANEL_CHANNEL, '-l'], text=True).splitlines()
+    except (OSError, subprocess.CalledProcessError):
+        return result
+    for path in paths:
+        match = re.fullmatch(r'/panels/panel-(\d+)/position', path)
+        if not match:
+            continue
+        position = query(path, channel=PANEL_CHANNEL) or ''
+        if re.match(r'^p=(?:8|9|10)(?:;|$)', position):
+            result.append(match.group(1))
+    return result
+
+
+def panel_settings(current=None, live=False):
+    """Read the visible bottom panel's hide and transparent background settings."""
+    ids = panel_bottom_ids() if live else []
+    if not ids and current:
+        try:
+            root = ET.parse(Path(current)).getroot()
+            panels = root.find("./property[@name='panels']")
+            if panels is not None:
+                for node in panels.findall('property'):
+                    if not node.get('name', '').startswith('panel-'):
+                        continue
+                    position = node.find("property[@name='position']")
+                    if position is not None and re.match(r'^p=(?:8|9|10)(?:;|$)', position.get('value', '')):
+                        ids.append(node.get('name', '').removeprefix('panel-'))
+        except (ET.ParseError, OSError):
+            pass
+    if not ids:
+        return {}
+    panel = f'/panels/panel-{ids[0]}'
+    values = {name: query(panel + '/' + name, channel=PANEL_CHANNEL) for name in ('autohide-behavior', 'background-style', 'background-rgba')}
+    if any(value is None for value in values.values()):
+        return {}
+    rgba = [float(value) for value in re.findall(r'-?(?:\d+\.?\d*|\.\d+)', values['background-rgba'])][-4:]
+    if len(rgba) != 4:
+        return {}
+    try:
+        return {'autohide_behavior': int(values['autohide-behavior']),
+                'background_style': int(values['background-style']),
+                'background_rgba': rgba}
+    except ValueError:
+        return {}
 
 
 def set_value(path, value, value_type='string', channel=CHANNEL):
@@ -267,6 +333,8 @@ def import_gnome(bundle_path, conflict='skip', dry_run=False, home=None, state_r
     changes, skipped, backup = [], [], []
     for name, value in bundle.get('xfwm4_settings', {}).items():
         skipped.append(('xfwm4:/general/' + name, '此桌面设置仅适用于 Xfce', str(value).lower()))
+    if bundle.get('xfce4_panel_settings'):
+        skipped.append(('xfce4-panel:/panels', '此桌面设置仅适用于 Xfce', '底部任务栏透明并自动隐藏'))
     for item in bundle['shortcuts']:
         if item['group'] != 'commands':
             skipped.append((item['key'], 'GNOME 尚未支持此 Xfwm 动作', item['command']))
@@ -407,6 +475,28 @@ def import_bundle(bundle_path, conflict='skip', dry_run=False, home=None, state_
         setting_changes.append((WM_CHANNEL, path, wanted, 'bool'))
         backup.append({'channel': WM_CHANNEL, 'path': path, 'value': old, 'type': 'bool'})
         print('桌面设置：xfwm4:%s → %s' % (path, wanted))
+    panel = bundle.get('xfce4_panel_settings', {})
+    if panel:
+        for panel_id in panel_bottom_ids():
+            base = '/panels/panel-' + panel_id
+            desired = {
+                'autohide-behavior': (str(panel['autohide_behavior']), 'uint'),
+                'background-style': (str(panel['background_style']), 'uint'),
+                'background-rgba': (panel['background_rgba'], 'double-array'),
+            }
+            for name, (wanted, value_type) in desired.items():
+                path = base + '/' + name
+                old = query(path, channel=PANEL_CHANNEL)
+                if value_type == 'double-array':
+                    old_values = [float(value) for value in re.findall(r'-?(?:\d+\.?\d*|\.\d+)', old or '')][-4:]
+                    same = len(old_values) == 4 and all(abs(a - b) < 1e-9 for a, b in zip(old_values, wanted))
+                else:
+                    same = old == wanted
+                if same:
+                    continue
+                setting_changes.append((PANEL_CHANNEL, path, wanted, value_type))
+                backup.append({'channel': PANEL_CHANNEL, 'path': path, 'value': old, 'type': value_type})
+                print('任务栏：%s → %s' % (path, '透明并自动隐藏' if name == 'background-rgba' else wanted))
     if bundle.get('enable_tap_to_click'):
         for path in xfce_tapping_paths():
             old = query(path, channel=POINTER_CHANNEL)
@@ -444,7 +534,10 @@ def import_bundle(bundle_path, conflict='skip', dry_run=False, home=None, state_
     for path in overrides:
         set_value(path, 'true', 'bool')
     for channel, path, value, value_type in setting_changes:
-        set_value(path, value, value_type, channel=channel)
+        if value_type == 'double-array':
+            set_array_value(path, value, channel=channel)
+        else:
+            set_value(path, value, value_type, channel=channel)
     return all_changes, skipped, backup_path
 
 
@@ -471,6 +564,9 @@ def restore(restore_file, dry_run=False):
             channel_args = {'channel': item['channel']} if 'channel' in item else {}
             if item['value'] is None:
                 reset(item['path'], **channel_args)
+            elif item.get('type') == 'double-array':
+                old_values = [float(value) for value in re.findall(r'-?(?:\d+\.?\d*|\.\d+)', item['value'])][-4:]
+                set_array_value(item['path'], old_values, channel=item['channel'])
             else:
                 set_value(item['path'], item['value'], item.get('type', 'string'), **channel_args)
     return len(data['entries'])
