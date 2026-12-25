@@ -41,6 +41,11 @@
     },
     {
       "group": "commands",
+      "key": "<Primary><Alt>c",
+      "command": "${HOME}/.local/bin/clash-club-show"
+    },
+    {
+      "group": "commands",
       "key": "<Primary><Alt>comma",
       "command": "${HOME}/.local/bin/music prev"
     },

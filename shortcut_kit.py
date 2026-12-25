@@ -21,6 +21,7 @@ PANEL_CHANNEL = 'xfce4-panel'
 GNOME_TOUCHPAD = 'org.gnome.desktop.peripherals.touchpad'
 WM_BOOL_SETTINGS = ('zoom_desktop',)
 GROUPS = ('commands', 'xfwm4')
+CLASH_COMMAND = '${HOME}/.local/bin/clash-club-show'
 DEFAULT_XML = Path('/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml')
 
 
@@ -369,7 +370,7 @@ def import_gnome(bundle_path, conflict='skip', dry_run=False, home=None, state_r
         ident = hashlib.sha256((item['group'] + '\0' + item['key']).encode()).hexdigest()[:16]
         path = base + 'manjaro-shortcut-kit-' + ident + '/'
         command = native(item['command'], home)
-        if command and command.split(maxsplit=1)[0] in {'xfce4-popup-whiskermenu', 'xfce4-appfinder', 'xfce4-screenshooter', 'xfce4-session-logout', 'xfce4-taskmanager', 'xfce4-display-settings', 'xfdesktop', 'xflock4', 'thunar', 'xkill'}:
+        if item['command'] == CLASH_COMMAND or command and command.split(maxsplit=1)[0] in {'xfce4-popup-whiskermenu', 'xfce4-appfinder', 'xfce4-screenshooter', 'xfce4-session-logout', 'xfce4-taskmanager', 'xfce4-display-settings', 'xfdesktop', 'xflock4', 'thunar', 'xkill'}:
             skipped.append((key, '此命令依赖 Xfce/X11，尚未转换为 GNOME 原生动作', command))
             continue
         if command == 'exo-open --launch TerminalEmulator':
@@ -438,6 +439,7 @@ def import_bundle(bundle_path, conflict='skip', dry_run=False, home=None, state_
     current_windows = window_bindings() if window_items else {}
     removals = {}
     autostart = None
+    clash_helper = None
     if bundle.get('super_tap'):
         if os.environ.get('XDG_SESSION_TYPE') == 'wayland':
             skipped.append(('Super_L', 'xcape 仅支持 X11', '打开应用菜单'))
@@ -467,6 +469,22 @@ def import_bundle(bundle_path, conflict='skip', dry_run=False, home=None, state_
         if existing is not None and existing != wanted and conflict == 'skip':
             skipped.append((path, existing, wanted))
             continue
+        if item['group'] == 'commands' and item['command'] == CLASH_COMMAND:
+            if os.environ.get('XDG_SESSION_TYPE') == 'wayland':
+                skipped.append((path, 'Clash Club 窗口切换仅支持 X11', wanted))
+                continue
+            target = Path(wanted)
+            if target.is_symlink():
+                raise RuntimeError('clash-club-show 是符号链接，请先人工检查：' + wanted)
+            script = Path(__file__).with_name('payload').joinpath('clash-club-show').read_text()
+            previous = target.read_text() if target.exists() else None
+            if previous != script or not os.access(target, os.X_OK):
+                if previous is not None and conflict == 'skip':
+                    skipped.append((path, '已有不同或不可执行的 Clash Club 脚本', wanted))
+                    continue
+                clash_helper = target
+                mode = target.stat().st_mode & 0o777 if previous is not None else None
+                file_backup.append({'path': wanted, 'value': previous, 'mode': mode})
         removals.update(duplicates)
         if existing == wanted and not duplicates:
             continue
@@ -534,6 +552,9 @@ def import_bundle(bundle_path, conflict='skip', dry_run=False, home=None, state_
             backup.append({'channel': POINTER_CHANNEL, 'path': path, 'value': old, 'type': 'int'})
             print('触摸板：%s → 开启轻触点击' % path.split('/')[1])
     all_changes = changes + [(channel + ':' + path, value) for channel, path, value, _ in setting_changes]
+    if clash_helper:
+        print('Clash Club：安装窗口切换脚本 ' + str(clash_helper))
+        all_changes.append((str(clash_helper), 'clash-club-show'))
     if autostart:
         print('Win 单键：安装 xcape 自启动（下次登录生效）')
     if dry_run:
@@ -546,6 +567,10 @@ def import_bundle(bundle_path, conflict='skip', dry_run=False, home=None, state_
     backup_path.parent.mkdir(parents=True, exist_ok=False)
     backup_path.write_text(json.dumps({'format_version': FORMAT_VERSION, 'entries': backup, 'files': file_backup}, ensure_ascii=False, indent=2) + '\n')
     print('修改前备份：' + str(backup_path), flush=True)
+    if clash_helper:
+        clash_helper.parent.mkdir(parents=True, exist_ok=True)
+        clash_helper.write_text(script)
+        clash_helper.chmod(0o755)
     if autostart:
         autostart.parent.mkdir(parents=True, exist_ok=True)
         autostart.write_text(content)
@@ -580,6 +605,8 @@ def restore(restore_file, dry_run=False):
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(item['value'])
+            if item.get('mode') is not None:
+                path.chmod(item['mode'])
     for item in reversed(data['entries']):
         if data.get('backend') == 'gnome':
             command = ['dconf', 'reset', item['path']] if not item['value'] else ['dconf', 'write', item['path'], item['value']]

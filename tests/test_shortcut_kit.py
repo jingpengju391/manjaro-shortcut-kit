@@ -23,6 +23,30 @@ class ShortcutKitTests(unittest.TestCase):
         self.windows = patcher.start()
         self.addCleanup(patcher.stop)
 
+    @patch.dict('os.environ', {'XDG_SESSION_TYPE': 'x11'})
+    @patch('shortcut_kit.shutil.which', return_value='/usr/bin/xfconf-query')
+    @patch('shortcut_kit.query')
+    def test_clash_helper_conflict_and_restore(self, query, _which):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            helper = home / '.local/bin/clash-club-show'
+            helper.parent.mkdir(parents=True)
+            helper.write_text('custom script')
+            helper.chmod(0o640)
+            bundle = home / 'bundle.json'
+            bundle.write_text(json.dumps({'format_version': 1, 'desktop': 'xfce', 'shortcuts': [
+                {'group': 'commands', 'key': '<Primary><Alt>c', 'command': kit.CLASH_COMMAND}]}))
+            query.return_value = str(helper)
+            changes, skipped, backup = kit.import_bundle(bundle, home=home, state_root=home/'state')
+            self.assertEqual((changes, len(skipped), backup), ([], 1, None))
+            self.assertEqual(helper.read_text(), 'custom script')
+            changes, skipped, backup = kit.import_bundle(bundle, 'replace', home=home, state_root=home/'state')
+            self.assertEqual((len(changes), skipped), (1, []))
+            self.assertTrue(helper.stat().st_mode & 0o100)
+            kit.restore(backup)
+            self.assertEqual(helper.read_text(), 'custom script')
+            self.assertEqual(helper.stat().st_mode & 0o777, 0o640)
+
     def test_duplicate_window_action_replace_dry_run_skip_and_restore(self):
         up = '/xfwm4/custom/<Alt>Up'
         f10 = '/xfwm4/custom/<Alt>F10'

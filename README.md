@@ -58,13 +58,16 @@ bash install.sh --replace
 | Alt+Up / Alt+Down | 最大化与还原切换 / 最小化 |
 | Print / Alt+Print / Shift+Print | 截图 / 窗口截图 / 区域截图 |
 | Ctrl+Shift+A | Flameshot |
+| Ctrl+Alt+C | Clash Club 托盘切换 |
 | Ctrl+Alt+Q | QQ 托盘切换 |
 | Ctrl+Alt+W | 微信托盘切换 |
 | Ctrl+Alt+M / O / , / . | 音乐显示、播放暂停、上一首、下一首 |
 
-完整的 82 条绑定见 `payload/user-shortcuts.json`，包含工作区切换和窗口移动快捷键。
+完整的 83 条绑定见 `payload/user-shortcuts.json`，包含工作区切换和窗口移动快捷键。
 
 在 Xfce/X11 上先用 `manjaro-app-bootstrap` 安装微信和 QQ，确认已部署 `~/.local/bin/wechat-show` 和 `~/.local/bin/qq-show`，再导入快捷键。按对应组合键会把前台窗口收回托盘，或把后台的原窗口唤到前台。应用未运行时会启动。
+
+Clash Club 原生版也支持上述切换方式。请先安装 `clash-club` 和 `xdotool`，并确保系统有 `busctl`、`pgrep` 和 `flock`。导入时，安装器会在 Xfce/X11 上自动部署 `~/.local/bin/clash-club-show`。按 `Ctrl+Alt+C` 收回窗口不会退出应用或停止代理。`--restore` 会同时恢复本次改动的脚本和快捷键。
 
 ## Win 单键
 
@@ -101,4 +104,4 @@ python3 -m unittest discover -s tests -v
 - **GNOME**：目前仅部分命令键可导入，Ctrl+Alt+T 会选择已安装的 GNOME 终端；Xfce 专属命令和窗口动作会逐项报告未支持。Win 单键保留 GNOME 原生行为。
 - **KDE Plasma**：自动导入尚未实现，运行会明确停止。旧 README 提及的“KDE 导入助手”并不存在，不能认为已支持。
 
-本次修复验证范围是 Xfce。GNOME/KDE 仍不能完整等价恢复所有 Xfce 动作。迁移包不安装命令所需应用或脚本，微信、QQ、音乐、Flameshot 等仍需单独安装。应用内部的编辑器快捷键不属于桌面全局键，不在此包范围内。
+本次修复验证范围是 Xfce。GNOME/KDE 仍不能完整等价恢复所有 Xfce 动作。除 Clash Club 切换脚本外，迁移包不安装命令所需应用或脚本，微信、QQ、音乐、Flameshot 等仍需单独安装。应用内部的编辑器快捷键不属于桌面全局键，不在此包范围内。

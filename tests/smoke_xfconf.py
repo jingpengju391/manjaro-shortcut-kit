@@ -15,6 +15,7 @@ def child():
     state = Path(os.environ['XDG_STATE_HOME'])
     config = Path(os.environ['XDG_CONFIG_HOME'])
     bundle = ROOT / 'payload/user-shortcuts.json'
+    clash_helper = Path.home() / '.local/bin/clash-club-show'
     kit.touchpads = lambda: ['Test:01 Touchpad']
     tapping = '/Test01_Touchpad/Properties/libinput_Tapping_Enabled'
     kit.set_value(tapping, '0', 'int', channel='pointers')
@@ -39,11 +40,12 @@ def child():
     assert rgba() == [0.1, 0.2, 0.3, 1.0]
     assert kit.query(tapping, channel='pointers') == '0'
     assert preview[2] is None
+    assert not clash_helper.exists()
     assert not (state/'backups').exists()
     assert kit.query('/general/zoom_desktop', channel='xfwm4') == 'true'
     changes, skipped, backup = kit.import_bundle(bundle, conflict='replace', state_root=state/'backups')
     assert not skipped, skipped
-    assert len(changes) == len(kit.read_bundle(bundle)['shortcuts']) + 5
+    assert len(changes) == len(kit.read_bundle(bundle)['shortcuts']) + 6
     assert kit.query(tapping, channel='pointers') == '1'
     assert kit.query(panel + 'autohide-behavior', channel='xfce4-panel') == '2'
     assert kit.query(panel + 'background-style', channel='xfce4-panel') == '1'
@@ -53,6 +55,9 @@ def child():
     assert kit.query('/general/zoom_desktop', channel='xfwm4') == 'false'
     assert kit.xfwm4_settings(config/'shortcuts.xml', live=True) == {'zoom_desktop': False}
     assert kit.query('/commands/custom/<Primary><Alt>t') == 'exo-open --launch TerminalEmulator'
+    assert kit.query('/commands/custom/<Primary><Alt>c') == str(clash_helper)
+    assert os.access(clash_helper, os.X_OK)
+    assert clash_helper.read_bytes() == (ROOT / 'payload/clash-club-show').read_bytes()
     assert kit.query('/commands/custom/<Primary><Alt>q') == str(Path.home() / '.local/bin/qq-show')
     assert kit.query('/commands/custom/<Primary><Alt>w') == str(Path.home() / '.local/bin/wechat-show')
     assert kit.query('/commands/custom/<Super>e') == 'thunar'
@@ -82,6 +87,8 @@ def child():
     assert rgba() == [0.1, 0.2, 0.3, 1.0]
     assert kit.query('/general/zoom_desktop', channel='xfwm4') == 'true'
     assert kit.query('/commands/custom/<Primary><Alt>t') is None
+    assert kit.query('/commands/custom/<Primary><Alt>c') is None
+    assert not clash_helper.exists()
     assert kit.query('/commands/custom/override') is None
     assert not (config/'autostart/xcape.desktop').exists()
     print('PASS: all bindings, terminal, Super, duplicate window actions, desktop zoom, bottom panel, tap to click, dry run, idempotency, backup and restore')
@@ -92,7 +99,7 @@ if __name__ == '__main__':
         child()
     else:
         with tempfile.TemporaryDirectory(prefix='shortcut-kit-smoke-') as folder:
-            env = dict(os.environ, XDG_CONFIG_HOME=folder+'/config', XDG_STATE_HOME=folder+'/state',
+            env = dict(os.environ, HOME=folder, XDG_CONFIG_HOME=folder+'/config', XDG_STATE_HOME=folder+'/state',
                        XDG_CACHE_HOME=folder+'/cache', XDG_CURRENT_DESKTOP='XFCE', XDG_SESSION_TYPE='x11')
             subprocess.run(['dbus-run-session', '--', sys.executable, __file__, '--child'], env=env, check=True)
             # xfconfd flushes its temporary XML asynchronously when its private bus exits.
